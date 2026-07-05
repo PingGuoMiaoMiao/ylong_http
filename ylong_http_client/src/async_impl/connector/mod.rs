@@ -49,6 +49,11 @@ pub trait Connector {
 
     /// Attempts to establish a connection.
     fn connect(&self, uri: &Uri, http_version: HttpVersion) -> Self::Future;
+
+    /// Returns the cache key used by the connection pool.
+    fn conn_key(&self, uri: &Uri) -> String {
+        uri.authority().unwrap().to_string()
+    }
 }
 
 /// Connector for creating HTTP or HTTPS connections asynchronously.
@@ -74,6 +79,14 @@ impl HttpConnector {
         Self {
             config: Default::default(),
             resolver,
+        }
+    }
+
+    fn pool_key(&self, uri: &Uri) -> String {
+        let target = uri.authority().unwrap().to_string();
+        match self.config.proxies.match_proxy(uri) {
+            Some(proxy) => format!("{target}|proxy={:p}", proxy),
+            None => target,
         }
     }
 }
@@ -206,6 +219,10 @@ mod no_tls {
         type Future =
             Pin<Box<dyn Future<Output = Result<Self::Stream, HttpClientError>> + Sync + Send>>;
 
+        fn conn_key(&self, uri: &Uri) -> String {
+            self.pool_key(uri)
+        }
+
         fn connect(&self, uri: &Uri, _http_version: HttpVersion) -> Self::Future {
             // Checks if this uri need be proxied.
             let mut is_proxy = false;
@@ -250,16 +267,9 @@ mod no_tls {
 
 #[cfg(feature = "__tls")]
 mod tls {
-    use core::future::Future;
-    use core::pin::Pin;
-    use std::error;
-    use std::fmt::{Debug, Display, Formatter};
-    use std::io::{Error, ErrorKind, Write};
-    use std::time::Instant;
-    use ylong_http::request::uri::{Scheme, Uri};
-    use super::{eyeballs_connect, Connector, HttpConnector};
     #[cfg(all(target_os = "linux", feature = "ylong_base", feature = "__tls"))]
     use super::eyeballs_connect_with_owner;
+    use super::{eyeballs_connect, Connector, HttpConnector};
     use crate::async_impl::connector::dns_query;
     use crate::async_impl::connector::stream::HttpStream;
     use crate::async_impl::mix::MixStream;
@@ -267,32 +277,38 @@ mod tls {
     use crate::async_impl::quic::QuicConn;
     use crate::async_impl::ssl_stream::AsyncSslStream;
     use crate::runtime::{AsyncReadExt, AsyncWriteExt, TcpStream};
+    use crate::util::c_openssl::verify::PinsVerifyInfo;
     use crate::util::config::HttpVersion;
     #[cfg(feature = "http2")]
     use crate::util::information::NegotiateInfo;
     use crate::util::interceptor::ConnProtocol;
+    use crate::util::proxy::Proxy as ProxyConfig;
     use crate::{ConnData, ConnDetail, HttpClientError, TimeGroup, TlsConfig};
+    use core::future::Future;
+    use core::pin::Pin;
+    use std::error;
+    use std::fmt::{Debug, Display, Formatter};
+    use std::io::{Error, ErrorKind, Write};
+    use std::time::Instant;
+    use ylong_http::request::uri::{Scheme, Uri};
 
     impl Connector for HttpConnector {
         type Stream = HttpStream<MixStream>;
         type Future =
             Pin<Box<dyn Future<Output = Result<Self::Stream, HttpClientError>> + Sync + Send>>;
 
+        fn conn_key(&self, uri: &Uri) -> String {
+            self.pool_key(uri)
+        }
+
         fn connect(&self, uri: &Uri, _http_version: HttpVersion) -> Self::Future {
             // Make sure all parts of uri is accurate.
             let mut addr = uri.authority().unwrap().to_string();
-            let mut auth = None;
-            let mut is_proxy = false;
+            let proxy = self.config.proxies.match_proxy(uri).cloned();
+            let is_proxy = proxy.is_some();
 
-            if let Some(proxy) = self.config.proxies.match_proxy(uri) {
+            if let Some(proxy) = proxy.as_ref() {
                 addr = proxy.via_proxy(uri).authority().unwrap().to_string();
-                auth = proxy
-                    .intercept
-                    .proxy_info()
-                    .basic_auth
-                    .as_ref()
-                    .and_then(|v| v.to_string().ok());
-                is_proxy = true;
             }
             #[cfg(all(target_os = "linux", feature = "ylong_base", feature = "__tls"))]
             let fchown = self.config.fchown.clone();
@@ -320,13 +336,13 @@ mod tls {
                     };
 
                     time_group.set_tcp_end(Instant::now());
-
                     let local = stream.local_addr().map_err(|e| {
                         HttpClientError::from_io_error(crate::ErrorKind::Connect, e)
                     })?;
                     let peer = stream.peer_addr().map_err(|e| {
                         HttpClientError::from_io_error(crate::ErrorKind::Connect, e)
                     })?;
+                    let stream = connect_proxy_stream(proxy, stream, &mut time_group).await?;
                     let detail = ConnDetail {
                         protocol: ConnProtocol::Tcp,
                         local,
@@ -338,7 +354,7 @@ mod tls {
                         .proxy(is_proxy)
                         .build(detail);
 
-                    Ok(HttpStream::new(MixStream::Http(stream), data))
+                    Ok(HttpStream::new(stream, data))
                 }),
                 Scheme::HTTPS => {
                     let host = uri.host().unwrap().to_string();
@@ -347,6 +363,12 @@ mod tls {
                     #[cfg(feature = "http3")]
                     if _http_version == HttpVersion::Http3 {
                         return Box::pin(async move {
+                            if is_proxy {
+                                return Err(HttpClientError::from_str(
+                                    crate::ErrorKind::Connect,
+                                    "HTTP/3 does not support proxy connections",
+                                ));
+                            }
                             let mut time_group = TimeGroup::default();
                             time_group.set_dns_start(Instant::now());
                             let addr_fut = resolver.resolve(&addr);
@@ -410,13 +432,13 @@ mod tls {
                         let socket_addrs = dns_query(resolver, addr.as_str()).await?;
                         time_group.set_dns_end(Instant::now());
                         time_group.set_tcp_start(Instant::now());
-                        #[cfg(not(all(target_os = "linux", feature = "ylong_base", feature = "__tls")))]
-                        let stream = eyeballs_connect(socket_addrs, timeout).await?;
-                        #[cfg(all(
+                        #[cfg(not(all(
                             target_os = "linux",
                             feature = "ylong_base",
-                            feature = "__tls",
-                        ))]
+                            feature = "__tls"
+                        )))]
+                        let stream = eyeballs_connect(socket_addrs, timeout).await?;
+                        #[cfg(all(target_os = "linux", feature = "ylong_base", feature = "__tls",))]
                         let stream = if let Some(fchown) = fchown {
                             eyeballs_connect_with_owner(
                                 socket_addrs,
@@ -431,15 +453,7 @@ mod tls {
 
                         time_group.set_tcp_end(Instant::now());
 
-                        https_connect(
-                            config,
-                            addr,
-                            stream,
-                            is_proxy,
-                            (auth, host, port),
-                            time_group,
-                        )
-                        .await
+                        https_connect(config, addr, stream, proxy, host, port, time_group).await
                     })
                 }
             }
@@ -450,45 +464,40 @@ mod tls {
         config: TlsConfig,
         addr: String,
         tcp_stream: TcpStream,
-        is_proxy: bool,
-        (auth, host, port): (Option<String>, String, u16),
+        proxy: Option<ProxyConfig>,
+        host: String,
+        port: u16,
         mut time_group: TimeGroup,
     ) -> Result<HttpStream<MixStream>, HttpClientError> {
-        let mut tcp = tcp_stream;
-        let local = tcp
+        let local = tcp_stream
             .local_addr()
             .map_err(|e| HttpClientError::from_io_error(crate::ErrorKind::Connect, e))?;
-        let peer = tcp
+        let peer = tcp_stream
             .peer_addr()
             .map_err(|e| HttpClientError::from_io_error(crate::ErrorKind::Connect, e))?;
-        if is_proxy {
-            tcp = tunnel(tcp, &host, port, auth)
+        let mut stream = connect_proxy_stream(proxy.clone(), tcp_stream, &mut time_group).await?;
+        let is_proxy = proxy.is_some();
+
+        if let Some(proxy) = proxy.as_ref() {
+            let auth = proxy
+                .intercept
+                .proxy_info()
+                .basic_auth
+                .as_ref()
+                .and_then(|value| value.to_string().ok());
+            stream = tunnel(stream, &host, port, auth)
                 .await
                 .map_err(|e| HttpClientError::from_io_error(crate::ErrorKind::Connect, e))?;
-        };
+        }
 
         let pinned_key = config.pinning_host_match(addr.as_str());
-        let mut stream = config
-            .ssl_new(&host)
-            .and_then(|ssl| AsyncSslStream::new(ssl.into_inner(), tcp, pinned_key))
-            .map_err(|e| {
-                HttpClientError::from_tls_error(
-                    crate::ErrorKind::Connect,
-                    Error::new(ErrorKind::Other, e),
-                )
-            })?;
-
-        time_group.set_tls_start(Instant::now());
-        Pin::new(&mut stream).connect().await.map_err(|e| {
-            HttpClientError::from_tls_error(
-                crate::ErrorKind::Connect,
-                Error::new(ErrorKind::Other, e),
-            )
-        })?;
-        time_group.set_tls_end(Instant::now());
+        let stream = tls_connect(config, &host, stream, pinned_key, &mut time_group).await?;
 
         #[cfg(feature = "http2")]
-        let alpn = stream.negotiated_alpn_protocol().map(Vec::from);
+        let alpn = match &stream {
+            MixStream::Https(stream) => stream.negotiated_alpn_protocol().map(Vec::from),
+            _ => None,
+        };
         let detail = ConnDetail {
             protocol: ConnProtocol::Tcp,
             local,
@@ -509,15 +518,68 @@ mod tls {
             .proxy(is_proxy)
             .build(detail);
 
-        Ok(HttpStream::new(MixStream::Https(stream), data))
+        Ok(HttpStream::new(stream, data))
     }
 
-    async fn tunnel(
-        mut conn: TcpStream,
-        host: &str,
-        port: u16,
-        auth: Option<String>,
-    ) -> Result<TcpStream, Error> {
+    async fn connect_proxy_stream(
+        proxy: Option<ProxyConfig>,
+        stream: TcpStream,
+        time_group: &mut TimeGroup,
+    ) -> Result<MixStream, HttpClientError> {
+        let Some(proxy) = proxy else {
+            return Ok(MixStream::Http(stream));
+        };
+
+        if proxy.proxy_scheme() != &Scheme::HTTPS {
+            return Ok(MixStream::Http(stream));
+        }
+
+        let config = proxy.tls_config().cloned().unwrap_or_default();
+        tls_connect(
+            config,
+            proxy.intercept.proxy_info().authority().host().as_str(),
+            MixStream::Http(stream),
+            None,
+            time_group,
+        )
+        .await
+    }
+
+    async fn tls_connect(
+        config: TlsConfig,
+        domain: &str,
+        stream: MixStream,
+        pinned_key: Option<PinsVerifyInfo>,
+        time_group: &mut TimeGroup,
+    ) -> Result<MixStream, HttpClientError> {
+        let mut stream = config
+            .ssl_new(domain)
+            .and_then(|ssl| AsyncSslStream::new(ssl.into_inner(), stream, pinned_key))
+            .map_err(|e| {
+                HttpClientError::from_tls_error(
+                    crate::ErrorKind::Connect,
+                    Error::new(ErrorKind::Other, e),
+                )
+            })?;
+
+        if time_group.tls_start_time().is_none() {
+            time_group.set_tls_start(Instant::now());
+        }
+        Pin::new(&mut stream).connect().await.map_err(|e| {
+            HttpClientError::from_tls_error(
+                crate::ErrorKind::Connect,
+                Error::new(ErrorKind::Other, e),
+            )
+        })?;
+        time_group.set_tls_end(Instant::now());
+
+        Ok(MixStream::Https(Box::new(stream)))
+    }
+
+    async fn tunnel<S>(mut conn: S, host: &str, port: u16, auth: Option<String>) -> Result<S, Error>
+    where
+        S: crate::runtime::AsyncRead + crate::runtime::AsyncWrite + Unpin,
+    {
         let mut req = Vec::new();
 
         write!(

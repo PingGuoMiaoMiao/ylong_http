@@ -22,6 +22,8 @@ use ylong_http::request::uri::{Authority, Scheme, Uri};
 use crate::error::HttpClientError;
 use crate::util::base64::encode;
 use crate::util::normalizer::UriFormatter;
+#[cfg(feature = "__tls")]
+use crate::util::TlsConfig;
 
 /// `Proxies` is responsible for managing a list of proxies.
 #[derive(Clone, Default)]
@@ -91,6 +93,25 @@ impl Proxy {
         self.no_proxy = NoProxy::from_str(no_proxy);
     }
 
+    #[cfg(feature = "__tls")]
+    pub(crate) fn set_https_proxy(&mut self) {
+        self.intercept.proxy_info_mut().scheme = Scheme::HTTPS;
+    }
+
+    pub(crate) fn proxy_scheme(&self) -> &Scheme {
+        self.intercept.proxy_info().scheme()
+    }
+
+    #[cfg(feature = "__tls")]
+    pub(crate) fn set_tls_config(&mut self, tls: TlsConfig) {
+        self.intercept.proxy_info_mut().tls = Some(tls);
+    }
+
+    #[cfg(feature = "__tls")]
+    pub(crate) fn tls_config(&self) -> Option<&TlsConfig> {
+        self.intercept.proxy_info().tls.as_ref()
+    }
+
     pub(crate) fn via_proxy(&self, uri: &Uri) -> Uri {
         let info = self.intercept.proxy_info();
         let mut builder = Uri::builder();
@@ -141,6 +162,14 @@ impl Intercept {
             Self::Https(info) => info,
         }
     }
+
+    pub(crate) fn proxy_info_mut(&mut self) -> &mut ProxyInfo {
+        match self {
+            Self::All(info) => info,
+            Self::Http(info) => info,
+            Self::Https(info) => info,
+        }
+    }
 }
 
 /// ProxyInfo which contains authentication, scheme and host.
@@ -149,6 +178,8 @@ pub(crate) struct ProxyInfo {
     pub(crate) scheme: Scheme,
     pub(crate) authority: Authority,
     pub(crate) basic_auth: Option<HeaderValue>,
+    #[cfg(feature = "__tls")]
+    pub(crate) tls: Option<TlsConfig>,
 }
 
 impl ProxyInfo {
@@ -167,6 +198,8 @@ impl ProxyInfo {
             basic_auth: None,
             scheme: scheme.unwrap(),
             authority: authority.unwrap(),
+            #[cfg(feature = "__tls")]
+            tls: None,
         })
     }
 

@@ -54,7 +54,7 @@ pub(crate) use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf},
 };
-#[cfg(feature = "ylong_base")]
+#[cfg(all(feature = "ylong_base", not(feature = "tokio_base")))]
 pub(crate) use ylong_runtime::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf},

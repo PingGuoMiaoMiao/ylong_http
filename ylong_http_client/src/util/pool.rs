@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
-use ylong_http::request::uri::{Authority, Scheme};
+use ylong_http::request::uri::Scheme;
 
 use crate::util::progress::SpeedConfig;
 
@@ -54,10 +54,10 @@ impl<K: Eq + Hash, V: Clone> Pool<K, V> {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
-pub(crate) struct PoolKey(Scheme, Authority);
+pub(crate) struct PoolKey(Scheme, String);
 
 impl PoolKey {
-    pub(crate) fn new(scheme: Scheme, authority: Authority) -> Self {
+    pub(crate) fn new(scheme: Scheme, authority: String) -> Self {
         Self(scheme, authority)
     }
 }
@@ -80,7 +80,7 @@ mod ut_pool {
         let uri = Uri::from_bytes(b"http://example1.com:80/foo?a=1").unwrap();
         let key = PoolKey::new(
             uri.scheme().unwrap().clone(),
-            uri.authority().unwrap().clone(),
+            uri.authority().unwrap().to_string(),
         );
         let data = String::from("Data info");
         let consume_and_return_data = move |_size: usize, _conf: SpeedConfig| data;

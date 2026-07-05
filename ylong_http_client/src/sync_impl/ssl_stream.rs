@@ -17,17 +17,15 @@ use std::io::{Read, Write};
 use crate::util::c_openssl::ssl::SslStream;
 
 /// A stream which may be wrapped with TLS.
-pub enum MixStream<T> {
+#[derive(Debug)]
+pub enum MixStream {
     /// A raw HTTP stream.
-    Http(T),
+    Http(std::net::TcpStream),
     /// An SSL-wrapped HTTP stream.
-    Https(SslStream<T>),
+    Https(Box<SslStream<MixStream>>),
 }
 
-impl<T> Read for MixStream<T>
-where
-    T: Read + Write,
-{
+impl Read for MixStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match &mut *self {
             MixStream::Http(s) => s.read(buf),
@@ -35,10 +33,7 @@ where
         }
     }
 }
-impl<T> Write for MixStream<T>
-where
-    T: Read + Write,
-{
+impl Write for MixStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match &mut *self {
             MixStream::Http(s) => s.write(buf),

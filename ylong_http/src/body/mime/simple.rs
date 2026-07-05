@@ -724,7 +724,8 @@ mod ut_mime {
         use std::pin::Pin;
 
         use ylong_runtime::futures::poll_fn;
-        use ylong_runtime::io::{AsyncRead, ReadBuf};
+
+        use crate::{AsyncRead, ReadBuf};
 
         let mut mp = MultiPart::new().part(
             Part::new()
@@ -744,7 +745,7 @@ mod ut_mime {
                 .await
                 .unwrap();
 
-            let len = read_buf.filled_len();
+            let len = read_buf.filled().len();
             if len == 0 {
                 break;
             }
@@ -774,7 +775,8 @@ mod ut_mime {
         use std::pin::Pin;
 
         use ylong_runtime::futures::poll_fn;
-        use ylong_runtime::io::{AsyncRead, ReadBuf};
+
+        use crate::{AsyncRead, ReadBuf};
 
         let mut mp = MultiPart::new().part(
             Part::new()

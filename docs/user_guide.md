@@ -24,6 +24,8 @@ ylong_http 整体分为 2 个库：
 - 支持异步 HTTP 客户端创建
 - 支持 HTTP/1.1
 - 支持 HTTPS
+- 支持 HTTP 代理和 HTTPS 代理传输
+- 支持代理侧和目标 HTTPS 服务侧的双向认证配置
 - 支持上传下载回调
 - 支持简单的 Mime 格式传输
 
@@ -64,11 +66,60 @@ async fn create_client_with_builder() {
 - `proxy`: 设置代理逻辑
 - `tls_built_in_root_certs`: 是否使用预置证书
 - `add_root_certificate`: 设置根证书
+- `tls_certificate_file`: 设置目标 HTTPS 服务连接使用的客户端证书文件
+- `tls_certificate_chain_file`: 设置目标 HTTPS 服务连接使用的客户端证书链文件
+- `tls_private_key_file`: 设置目标 HTTPS 服务连接使用的客户端私钥文件
 - `min_tls_version`: 设置 TLS 版本下限
 - `max_tls_version`: 设置 TLS 版本上限
-- `set_cipher_suite`: 设置 TLSv1.3 的算法套件
-- `set_cipher_list`: 设置 TLSv1.3 之前版本的算法套件
-- `set_ca_file`: 设置 CA 证书文件路径
+- `tls_cipher_list`: 设置 TLSv1.3 之前版本的算法套件
+- `tls_ca_file`: 设置 CA 证书文件路径
+- `danger_accept_invalid_certs`: 控制证书校验
+- `danger_accept_invalid_hostnames`: 控制主机名校验
+
+#### 代理和 TLS 配置
+
+`Proxy::http`、`Proxy::https` 和 `Proxy::all` 用于决定哪些请求通过代理发送。
+
+`ProxyBuilder::via_https()` 用于开启“客户端到代理服务器”这一段连接的 TLS。
+
+当 HTTPS 代理要求双向认证时，可以在 `ProxyBuilder` 上继续配置：
+
+- `proxy_tls_ca_file`
+- `proxy_tls_certificate_file`
+- `proxy_tls_certificate_chain_file`
+- `proxy_tls_private_key_file`
+
+当目标 HTTPS 服务要求双向认证时，可以在 `ClientBuilder` 上配置：
+
+- `tls_ca_file`
+- `tls_certificate_file`
+- `tls_certificate_chain_file`
+- `tls_private_key_file`
+
+下面的示例同时展示了代理选择、HTTPS 代理传输和目标 HTTPS 服务 TLS 配置：
+
+```rust
+use ylong_http_client::async_impl::Client;
+use ylong_http_client::{Proxy, TlsFileType};
+
+async fn create_client_with_https_proxy() {
+    let _client = Client::builder()
+        .proxy(
+            Proxy::http("http://proxy.example.com")
+                .via_https()
+                .proxy_tls_ca_file("proxy-ca.pem")
+                .proxy_tls_certificate_chain_file("proxy-client-chain.pem")
+                .proxy_tls_private_key_file("proxy-client-key.pem", TlsFileType::PEM)
+                .build()
+                .unwrap(),
+        )
+        .tls_ca_file("server-ca.pem")
+        .tls_certificate_chain_file("server-client-chain.pem")
+        .tls_private_key_file("server-client-key.pem", TlsFileType::PEM)
+        .build()
+        .unwrap();
+}
+```
 
 #### 创建请求
 

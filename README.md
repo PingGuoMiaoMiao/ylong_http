@@ -79,6 +79,18 @@ deps += ["//example_path/ylong_http_client:ylong_http_client"]
 ylong_http_client = { path = "/example_path/ylong_http_client" }
 ```
 
+## Client Notes
+
+`ylong_http_client` supports both proxy selection and TLS configuration on the
+client side.
+
+- `Proxy::http`, `Proxy::https` and `Proxy::all` decide which requests are sent through the proxy.
+- `ProxyBuilder::via_https` enables TLS for the client-to-proxy connection.
+- `proxy_tls_ca_file`, `proxy_tls_certificate_file`, `proxy_tls_certificate_chain_file` and `proxy_tls_private_key_file` configure trust material and mutual TLS for the HTTPS proxy connection.
+- `tls_ca_file`, `tls_certificate_file`, `tls_certificate_chain_file` and `tls_private_key_file` configure trust material and mutual TLS for the client-to-target HTTPS connection.
+- `ylong_http_client/examples/async_proxy_http.rs` and `ylong_http_client/examples/sync_proxy_http.rs` show plain HTTP proxy transport.
+- `ylong_http_client/examples/async_proxy_https.rs` and `ylong_http_client/examples/sync_proxy_https.rs` show HTTPS proxy transport.
+
 ## Directory
 
 ```text

@@ -483,6 +483,10 @@ impl ClientBuilder {
 
     /// Adds a `Proxy` to the list of proxies the `Client` will use.
     ///
+    /// Use `Proxy::http(...).via_https()` or `Proxy::https(...).via_https()` to
+    /// enable TLS for the client-to-proxy connection when the `__tls` feature
+    /// is enabled.
+    ///
     /// # Examples
     ///
     /// ```
@@ -894,6 +898,34 @@ impl ClientBuilder {
                 self.tls = self.tls.add_path_certificates(p);
             }
         }
+        self
+    }
+
+    /// Loads a client certificate from a file for target TLS connections.
+    ///
+    /// Use this together with `tls_private_key_file` when the target HTTPS
+    /// server requires mutual TLS authentication.
+    pub fn tls_certificate_file(mut self, path: &str, file_type: crate::util::TlsFileType) -> Self {
+        self.tls = self.tls.certificate_file(path, file_type);
+        self
+    }
+
+    /// Loads a client certificate chain from a file for target TLS connections.
+    ///
+    /// Use this together with `tls_private_key_file` when the target HTTPS
+    /// server requires mutual TLS authentication.
+    pub fn tls_certificate_chain_file(mut self, path: &str) -> Self {
+        self.tls = self.tls.certificate_chain_file(path);
+        self
+    }
+
+    /// Loads a client private key from a file for target TLS connections.
+    ///
+    /// Use this together with `tls_certificate_file` or
+    /// `tls_certificate_chain_file` when the target HTTPS server requires
+    /// mutual TLS authentication.
+    pub fn tls_private_key_file(mut self, path: &str, file_type: crate::util::TlsFileType) -> Self {
+        self.tls = self.tls.private_key_file(path, file_type);
         self
     }
 

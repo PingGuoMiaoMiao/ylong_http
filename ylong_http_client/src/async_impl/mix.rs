@@ -25,7 +25,7 @@ pub enum MixStream {
     /// A raw HTTP stream.
     Http(TcpStream),
     /// An SSL-wrapped HTTP stream.
-    Https(AsyncSslStream<TcpStream>),
+    Https(Box<AsyncSslStream<MixStream>>),
     #[cfg(feature = "http3")]
     /// A Udp connection
     Udp(ConnectedUdpSocket),

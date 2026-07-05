@@ -37,6 +37,10 @@ impl<S> Wrapper<S> {
         let context = &mut *(self.context as *mut _);
         (stream, context)
     }
+
+    pub(crate) fn get_ref(&self) -> &S {
+        &self.stream
+    }
 }
 
 impl<S> Read for Wrapper<S>

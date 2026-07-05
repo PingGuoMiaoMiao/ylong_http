@@ -18,6 +18,29 @@
 //! # Supported HTTP Version
 //! - HTTP/1.1
 //! - HTTP/2
+//!
+//! # Proxy And TLS Notes
+//! - `Proxy::http`, `Proxy::https` and `Proxy::all` decide which requests are
+//!   routed through the proxy.
+//! - `ProxyBuilder::via_https` enables TLS for the client-to-proxy connection.
+//! - `ProxyBuilder::proxy_tls_ca_file`,
+//!   `ProxyBuilder::proxy_tls_certificate_file`,
+//!   `ProxyBuilder::proxy_tls_certificate_chain_file` and
+//!   `ProxyBuilder::proxy_tls_private_key_file` configure trust material and
+//!   mutual TLS for the HTTPS proxy connection.
+//! - `async_impl::ClientBuilder::tls_ca_file`,
+//!   `async_impl::ClientBuilder::tls_certificate_file`,
+//!   `async_impl::ClientBuilder::tls_certificate_chain_file`,
+//!   `async_impl::ClientBuilder::tls_private_key_file`,
+//!   `sync_impl::ClientBuilder::tls_ca_file`,
+//!   `sync_impl::ClientBuilder::tls_certificate_file`,
+//!   `sync_impl::ClientBuilder::tls_certificate_chain_file` and
+//!   `sync_impl::ClientBuilder::tls_private_key_file` configure trust material
+//!   and mutual TLS for the client-to-target HTTPS connection.
+//! - See `examples/async_proxy_http.rs` and `examples/sync_proxy_http.rs` for
+//!   plain HTTP proxy transport.
+//! - See `examples/async_proxy_https.rs` and `examples/sync_proxy_https.rs` for
+//!   HTTPS proxy transport.
 // TODO: Need doc.
 
 // ylong_http crate re-export.

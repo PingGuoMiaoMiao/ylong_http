@@ -196,6 +196,24 @@ impl TlsConfigBuilder {
         self
     }
 
+    /// Loads a private key from a file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ylong_http_client::{TlsConfigBuilder, TlsFileType};
+    ///
+    /// let builder = TlsConfigBuilder::new().private_key_file("key.pem", TlsFileType::PEM);
+    /// ```
+    pub fn private_key_file<T: AsRef<Path>>(mut self, path: T, file_type: TlsFileType) -> Self {
+        self.inner = self.inner.and_then(|mut builder| {
+            builder
+                .set_private_key_file(path, file_type.into_inner())
+                .map(|_| builder)
+        });
+        self
+    }
+
     /// Adds custom root certificate.
     ///
     /// # Examples
@@ -734,6 +752,21 @@ mod ut_openssl_adapter {
         assert!(builder.is_err());
     }
 
+    /// UT test cases for `TlsConfigBuilder::private_key_file`.
+    ///
+    /// # Brief
+    /// 1. Creates a `TlsConfigBuilder` by calling `TlsConfigBuilder::new`.
+    /// 2. Calls `private_key_file`.
+    /// 3. Provides an invalid path as argument.
+    /// 4. Checks if the result is as expected.
+    #[test]
+    fn ut_set_private_key_file() {
+        let builder = TlsConfigBuilder::new()
+            .private_key_file("key.pem", TlsFileType::PEM)
+            .build();
+        assert!(builder.is_err());
+    }
+
     /// UT test cases for `TlsConfigBuilder::add_root_certificates`.
     ///
     /// # Brief
@@ -837,39 +870,94 @@ mod ut_openssl_adapter {
     /// # Brief
     /// 1. Creates a `TlsConfig` by calling `TlsConfigBuilder::new` and
     ///    `TlsConfigBuilder::build`.
-    /// 2. Sets hostname "" and verify_hostname.
-    /// 3. Creates a `Ssl` by calling `TlsConfig::ssl_new` then creates a
-    ///    `SslStream`.
-    /// 4. Calls `write` and `read` by `SslStream`.
-    /// 5. Checks if retures the segmentation fault `invalid memory reference`.
+    /// 2. Starts a local TLS server with the test certificate.
+    /// 3. Uses hostname "" and checks that TLS handshake and read/write do not
+    ///    crash.
+    /// 4. Uses hostname "foobar.com" and checks that TLS handshake and
+    ///    read/write succeed.
     #[cfg(feature = "sync")]
     #[test]
     fn ut_tls_ssl_verify_hostname() {
+        use openssl::ssl::{SslAcceptor, SslFiletype, SslMethod};
         use std::io::{Read, Write};
-        use std::net::TcpStream;
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::path::{Path, PathBuf};
+        use std::thread;
+
+        fn test_file(name: &str) -> PathBuf {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("file")
+                .join(name)
+        }
+
+        fn tls_acceptor(cert: &Path, key: &Path) -> SslAcceptor {
+            let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls())
+                .expect("SslAcceptorBuilder error.");
+            acceptor
+                .set_private_key_file(key, SslFiletype::PEM)
+                .expect("Set private key error.");
+            acceptor
+                .set_certificate_chain_file(cert)
+                .expect("Set cert error.");
+            acceptor.build()
+        }
+
+        fn spawn_tls_server(expect_io: bool) -> (SocketAddr, thread::JoinHandle<()>) {
+            let cert = test_file("cert.pem");
+            let key = test_file("key.pem");
+            let acceptor = tls_acceptor(cert.as_path(), key.as_path());
+            let listener = TcpListener::bind("127.0.0.1:0").expect("Bind listener error.");
+            let addr = listener.local_addr().expect("Get local addr error.");
+
+            let handle = thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("Accept tcp error.");
+                if !expect_io {
+                    let _ = acceptor.accept(stream);
+                    return;
+                }
+
+                let mut stream = acceptor.accept(stream).expect("Accept tls error.");
+                let mut buf = [0u8; 4];
+                stream.read_exact(&mut buf).expect("Read tls error.");
+                assert_eq!(&buf, b"ping");
+                stream.write_all(b"pong").expect("Write tls error.");
+            });
+            (addr, handle)
+        }
+
+        let root_ca = test_file("root-ca.pem");
 
         let config = TlsConfigBuilder::new()
+            .ca_file(root_ca.as_path())
             .sni(false)
             .danger_accept_invalid_hostnames(false)
             .build()
             .expect("TlsConfig build error.");
 
-        let domain = String::from("");
+        let (invalid_addr, invalid_server) = spawn_tls_server(true);
+        let ssl = config.ssl_new("").expect("Ssl build error.").into_inner();
+        let stream = TcpStream::connect(invalid_addr).expect("Tcp stream error.");
+        let mut tls_stream = ssl.connect(stream).expect("Tls stream error.");
+        tls_stream.write_all(b"ping").expect("Stream write error.");
+        let mut res = [0u8; 4];
+        tls_stream.read_exact(&mut res).expect("Stream read error.");
+        assert_eq!(&res, b"pong");
+        invalid_server.join().expect("Server join error.");
+
+        let (valid_addr, valid_server) = spawn_tls_server(true);
         let ssl = config
-            .ssl_new(domain.as_str())
+            .ssl_new("foobar.com")
             .expect("Ssl build error.")
             .into_inner();
-        let stream = TcpStream::connect("huawei.com:443").expect("Tcp stream error.");
+        let stream = TcpStream::connect(valid_addr).expect("Tcp stream error.");
         let mut tls_stream = ssl.connect(stream).expect("Tls stream error.");
 
-        tls_stream
-            .write_all(b"GET / HTTP/1.0\r\n\r\n")
-            .expect("Stream write error.");
-        let mut res = vec![];
-        tls_stream
-            .read_to_end(&mut res)
-            .expect("Stream read error.");
-        println!("{}", String::from_utf8_lossy(&res));
+        tls_stream.write_all(b"ping").expect("Stream write error.");
+        let mut res = [0u8; 4];
+        tls_stream.read_exact(&mut res).expect("Stream read error.");
+        assert_eq!(&res, b"pong");
+        valid_server.join().expect("Server join error.");
     }
 
     /// UT test cases for `Cert::from_pem`.

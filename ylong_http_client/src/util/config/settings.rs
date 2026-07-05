@@ -326,7 +326,7 @@ impl Default for SpeedLimit {
 /// ```
 /// # use ylong_http_client::Proxy;
 ///
-/// // All http request will be intercepted by `https://www.example.com`,
+/// // All http request will be intercepted by `http://www.example.com`,
 /// // but https request will link to server directly.
 /// let proxy = Proxy::http("http://www.example.com").build();
 ///
@@ -336,6 +336,12 @@ impl Default for SpeedLimit {
 ///
 /// // All https and http request will be intercepted by "http://www.example.com".
 /// let proxy = Proxy::all("http://www.example.com").build();
+///
+/// # #[cfg(feature = "__tls")]
+/// # {
+/// // `via_https` enables TLS for the client-to-proxy connection.
+/// let proxy = Proxy::all("http://www.example.com").via_https().build();
+/// # }
 /// ```
 #[derive(Clone)]
 pub struct Proxy(proxy::Proxy);
@@ -352,8 +358,18 @@ impl Proxy {
     /// let builder = Proxy::all("http://example.com");
     /// ```
     pub fn all(addr: &str) -> ProxyBuilder {
+        let inner = proxy::Proxy::all(addr);
+        #[cfg(feature = "__tls")]
+        let use_tls = inner
+            .as_ref()
+            .map(|proxy| proxy.proxy_scheme() == &ylong_http::request::uri::Scheme::HTTPS)
+            .unwrap_or(false);
         ProxyBuilder {
-            inner: proxy::Proxy::all(addr),
+            inner,
+            #[cfg(feature = "__tls")]
+            proxy_tls: crate::util::TlsConfig::builder(),
+            #[cfg(feature = "__tls")]
+            use_tls,
         }
     }
 
@@ -364,13 +380,23 @@ impl Proxy {
     /// ```
     /// use ylong_http_client::Proxy;
     ///
-    /// // All http request will be intercepted by https://example.com,
+    /// // All http request will be intercepted by http://example.com,
     /// // but https request will link to server directly.
-    /// let proxy = Proxy::http("https://example.com");
+    /// let proxy = Proxy::http("http://example.com");
     /// ```
     pub fn http(addr: &str) -> ProxyBuilder {
+        let inner = proxy::Proxy::http(addr);
+        #[cfg(feature = "__tls")]
+        let use_tls = inner
+            .as_ref()
+            .map(|proxy| proxy.proxy_scheme() == &ylong_http::request::uri::Scheme::HTTPS)
+            .unwrap_or(false);
         ProxyBuilder {
-            inner: proxy::Proxy::http(addr),
+            inner,
+            #[cfg(feature = "__tls")]
+            proxy_tls: crate::util::TlsConfig::builder(),
+            #[cfg(feature = "__tls")]
+            use_tls,
         }
     }
 
@@ -386,8 +412,18 @@ impl Proxy {
     /// let proxy = Proxy::https("http://example.com");
     /// ```
     pub fn https(addr: &str) -> ProxyBuilder {
+        let inner = proxy::Proxy::https(addr);
+        #[cfg(feature = "__tls")]
+        let use_tls = inner
+            .as_ref()
+            .map(|proxy| proxy.proxy_scheme() == &ylong_http::request::uri::Scheme::HTTPS)
+            .unwrap_or(false);
         ProxyBuilder {
-            inner: proxy::Proxy::https(addr),
+            inner,
+            #[cfg(feature = "__tls")]
+            proxy_tls: crate::util::TlsConfig::builder(),
+            #[cfg(feature = "__tls")]
+            use_tls,
         }
     }
 
@@ -409,9 +445,32 @@ impl Proxy {
 /// ```
 pub struct ProxyBuilder {
     inner: Result<proxy::Proxy, HttpClientError>,
+    #[cfg(feature = "__tls")]
+    proxy_tls: crate::util::TlsConfigBuilder,
+    #[cfg(feature = "__tls")]
+    use_tls: bool,
 }
 
 impl ProxyBuilder {
+    #[cfg(feature = "__tls")]
+    fn enable_proxy_tls(mut self) -> Self {
+        self.inner = self.inner.map(|mut proxy| {
+            proxy.set_https_proxy();
+            proxy
+        });
+        self.use_tls = true;
+        self
+    }
+
+    #[cfg(feature = "__tls")]
+    fn update_proxy_tls<F>(mut self, f: F) -> Self
+    where
+        F: FnOnce(crate::util::TlsConfigBuilder) -> crate::util::TlsConfigBuilder,
+    {
+        self.proxy_tls = f(std::mem::take(&mut self.proxy_tls));
+        self.enable_proxy_tls()
+    }
+
     /// Pass HTTPS to the proxy URL, but the https uri which is in the no proxy
     /// list, will not pass the proxy URL.
     ///
@@ -448,6 +507,106 @@ impl ProxyBuilder {
         self
     }
 
+    /// Uses TLS when connecting to the proxy server.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ylong_http_client::Proxy;
+    ///
+    /// let proxy = Proxy::https("http://proxy.example.com")
+    ///     .via_https()
+    ///     .build();
+    /// ```
+    #[cfg(feature = "__tls")]
+    pub fn via_https(self) -> Self {
+        self.enable_proxy_tls()
+    }
+
+    /// Loads trusted root certificates for the proxy TLS connection from a file.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_ca_file(self, path: &str) -> Self {
+        self.update_proxy_tls(|tls| tls.ca_file(path))
+    }
+
+    /// Sets the maximum allowed TLS version for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_max_tls_version(self, version: crate::util::TlsVersion) -> Self {
+        self.update_proxy_tls(|tls| tls.max_proto_version(version))
+    }
+
+    /// Sets the minimum allowed TLS version for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_min_tls_version(self, version: crate::util::TlsVersion) -> Self {
+        self.update_proxy_tls(|tls| tls.min_proto_version(version))
+    }
+
+    /// Sets the cipher list for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_cipher_list(self, list: &str) -> Self {
+        self.update_proxy_tls(|tls| tls.cipher_list(list))
+    }
+
+    /// Loads a certificate for the proxy TLS connection.
+    ///
+    /// Use this together with `proxy_tls_private_key_file` when the HTTPS
+    /// proxy requires mutual TLS authentication.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_certificate_file(
+        self,
+        path: &str,
+        file_type: crate::util::TlsFileType,
+    ) -> Self {
+        self.update_proxy_tls(|tls| tls.certificate_file(path, file_type))
+    }
+
+    /// Loads a certificate chain for the proxy TLS connection.
+    ///
+    /// Use this together with `proxy_tls_private_key_file` when the HTTPS
+    /// proxy requires mutual TLS authentication.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_certificate_chain_file(self, path: &str) -> Self {
+        self.update_proxy_tls(|tls| tls.certificate_chain_file(path))
+    }
+
+    /// Loads a private key for the proxy TLS connection.
+    ///
+    /// Use this together with `proxy_tls_certificate_file` or
+    /// `proxy_tls_certificate_chain_file` when the HTTPS proxy requires mutual
+    /// TLS authentication.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_private_key_file(
+        self,
+        path: &str,
+        file_type: crate::util::TlsFileType,
+    ) -> Self {
+        self.update_proxy_tls(|tls| tls.private_key_file(path, file_type))
+    }
+
+    /// Controls the use of built-in root certificates for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_built_in_root_certs(self, is_use: bool) -> Self {
+        self.update_proxy_tls(|tls| tls.build_in_root_certs(is_use))
+    }
+
+    /// Controls certificate verification for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_danger_accept_invalid_certs(self, is_invalid: bool) -> Self {
+        self.update_proxy_tls(|tls| tls.danger_accept_invalid_certs(is_invalid))
+    }
+
+    /// Controls hostname verification for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_danger_accept_invalid_hostnames(self, is_invalid: bool) -> Self {
+        self.update_proxy_tls(|tls| tls.danger_accept_invalid_hostnames(is_invalid))
+    }
+
+    /// Controls SNI for the proxy TLS connection.
+    #[cfg(feature = "__tls")]
+    pub fn proxy_tls_sni(self, is_set_sni: bool) -> Self {
+        self.update_proxy_tls(|tls| tls.sni(is_set_sni))
+    }
+
     /// Constructs a `Proxy`.
     ///
     /// # Examples
@@ -458,7 +617,12 @@ impl ProxyBuilder {
     /// let proxy = Proxy::all("http://proxy.example.com").build();
     /// ```
     pub fn build(self) -> Result<Proxy, HttpClientError> {
-        Ok(Proxy(self.inner?))
+        let mut proxy = self.inner?;
+        #[cfg(feature = "__tls")]
+        if self.use_tls {
+            proxy.set_tls_config(self.proxy_tls.build()?);
+        }
+        Ok(Proxy(proxy))
     }
 }
 
@@ -612,5 +776,44 @@ mod ut_settings {
         let proxy = Proxy::https("http://127.0.0.1:6789").build().unwrap();
         let uri = Uri::from_bytes(b"https://127.0.0.1:3456").unwrap();
         assert!(proxy.inner().is_intercepted(&uri));
+    }
+
+    /// UT test cases for HTTPS transport of `ProxyBuilder`.
+    ///
+    /// # Brief
+    /// 1. Creates a `Proxy` by calling `Proxy::http`.
+    /// 2. Enables HTTPS transport by `ProxyBuilder::via_https`.
+    /// 3. Checks proxy transport scheme and TLS config.
+    #[cfg(feature = "__tls")]
+    #[test]
+    fn ut_proxy_via_https() {
+        let proxy = Proxy::http("http://127.0.0.1:6789")
+            .via_https()
+            .build()
+            .unwrap();
+        let inner = proxy.inner();
+        assert_eq!(
+            inner.proxy_scheme(),
+            &ylong_http::request::uri::Scheme::HTTPS
+        );
+        assert!(inner.tls_config().is_some());
+    }
+
+    /// UT test cases for HTTPS proxy URL of `ProxyBuilder`.
+    ///
+    /// # Brief
+    /// 1. Creates a `Proxy` by calling `Proxy::http` with an HTTPS proxy URL.
+    /// 2. Builds the `Proxy`.
+    /// 3. Checks proxy transport scheme and TLS config.
+    #[cfg(feature = "__tls")]
+    #[test]
+    fn ut_proxy_https_url_enables_tls() {
+        let proxy = Proxy::http("https://127.0.0.1:6789").build().unwrap();
+        let inner = proxy.inner();
+        assert_eq!(
+            inner.proxy_scheme(),
+            &ylong_http::request::uri::Scheme::HTTPS
+        );
+        assert!(inner.tls_config().is_some());
     }
 }

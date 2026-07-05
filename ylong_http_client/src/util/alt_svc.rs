@@ -107,7 +107,7 @@ impl AltServiceMap {
         let Some(host) = uri.host() else {
             return;
         };
-        let key = PoolKey::new(scheme.clone(), authority.clone());
+        let key = PoolKey::new(scheme.clone(), authority.to_string());
         match response.headers().get("Alt-Svc") {
             None => {}
             Some(values) => {

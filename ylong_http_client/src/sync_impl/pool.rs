@@ -22,6 +22,7 @@ use crate::error::{ErrorKind, HttpClientError};
 use crate::sync_impl::Connector;
 use crate::util::dispatcher::{Conn, ConnDispatcher, Dispatcher};
 use crate::util::pool::{Pool, PoolKey};
+use crate::util::progress::SpeedConfig;
 
 pub(crate) struct ConnPool<C, S> {
     pool: Pool<PoolKey, Conns<S>>,
@@ -37,13 +38,10 @@ impl<C: Connector> ConnPool<C, C::Stream> {
     }
 
     pub(crate) fn connect_to(&self, uri: Uri) -> Result<Conn<C::Stream>, HttpClientError> {
-        let key = PoolKey::new(
-            uri.scheme().unwrap().clone(),
-            uri.authority().unwrap().clone(),
-        );
+        let key = PoolKey::new(uri.scheme().unwrap().clone(), self.connector.conn_key(&uri));
 
         self.pool
-            .get(key, Conns::new)
+            .get(key, |_, _| Conns::new(), 0, SpeedConfig::none())
             .conn(|| self.connector.clone().connect(&uri))
     }
 }

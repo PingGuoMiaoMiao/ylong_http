@@ -333,17 +333,12 @@ macro_rules! sync_client_assertions {
         },)*
     ) => {
         $(
-            let request = ylong_request!(
-                Request: {
-                    Method: $method,
-                    Host: $host,
-                    Port: $handle.port,
-                    $(
-                        Header: $req_n, $req_v,
-                    )*
-                    Body: $req_body,
-                },
-            );
+            let request = ylong_http::request::RequestBuilder::new()
+                .method($method)
+                .url(format!("{}:{}", $host, $handle.port).as_str())
+                $(.header($req_n, $req_v))*
+                .body(ylong_http::body::TextBody::from_bytes($req_body.as_bytes()))
+                .expect("Request build failed");
             let mut response = $client
                 .request(request)
                 .expect("Request send failed");

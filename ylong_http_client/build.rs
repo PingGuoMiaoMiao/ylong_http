@@ -18,18 +18,38 @@
 //! ``OPENSSL_INCLUDE_DIR`` is the path for the Openssl header file.
 
 use std::env;
+use std::path::Path;
+
 // todo: check if needed
 fn main() {
     let lib_dir = env::var("OPENSSL_LIB_DIR");
     let include_dir = env::var("OPENSSL_INCLUDE_DIR");
 
     if let Ok(lib_dir) = lib_dir {
-        println!("cargo:rustc-link-lib=ssl");
-        println!("cargo:rustc-link-lib=crypto");
+        for lib in link_libs(lib_dir.as_str()) {
+            println!("cargo:rustc-link-lib={lib}");
+        }
         println!("cargo:rustc-link-search=native={lib_dir}");
     }
 
     if let Ok(include_dir) = include_dir {
         println!("cargo:include={include_dir}");
     }
+}
+
+fn link_libs(lib_dir: &str) -> Vec<String> {
+    if let Ok(libs) = env::var("OPENSSL_LIBS") {
+        return libs
+            .split([':', ';'])
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+
+    let lib_dir = Path::new(lib_dir);
+    if lib_dir.join("libssl.lib").is_file() && lib_dir.join("libcrypto.lib").is_file() {
+        return vec!["libssl".to_string(), "libcrypto".to_string()];
+    }
+
+    vec!["ssl".to_string(), "crypto".to_string()]
 }
